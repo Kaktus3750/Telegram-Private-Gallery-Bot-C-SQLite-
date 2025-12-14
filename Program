@@ -1,0 +1,157 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using Telegram.Bot;
+using Telegram.Bot.Args;
+using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
+using System.Data.SQLite;
+using System.Collections.Generic;
+
+public partial class Program
+{
+    // Bot client e connessione al database SQLite
+    static ITelegramBotClient botClient;
+    static SQLiteConnection connection;
+
+    static async Task Main()
+    {
+        // Connessione al database locale
+        string connectionString = "Data Source=D:\\Database\\Private_Gallery_Tg_Bot\\Private_Gallery_Tg_Bot.db;Version=3;";
+        connection = new SQLiteConnection(connectionString);
+        connection.Open();
+
+        // Creazione tabella se non esiste
+        SQLiteNewtab();
+
+        // Inizializzazione bot Telegram con token
+        botClient = new TelegramBotClient("TOKEN_DA_INSERIRE");
+
+        // Registrazione degli eventi per i messaggi e gli errori
+        botClient.OnMessage += async (s, e) => await Bot_On_Message(s, e);
+        botClient.OnReceiveError += async (s, e) => await Bot_On_Error(s, e);
+
+        botClient.StartReceiving();
+
+        Console.WriteLine("Premi un tasto per chiudere la console");
+        Console.ReadKey();
+
+        // Chiudere bot e connessione al database
+        botClient.StopReceiving();
+        connection.Close();
+    }
+
+    // Gestione degli errori del bot
+    static async Task Bot_On_Error(object sender, ReceiveErrorEventArgs e)
+    {
+        Console.WriteLine("Telegram error: " + e.ApiRequestException?.Message);
+        await Task.CompletedTask;
+    }
+
+    // Creazione tabella per le foto se non esiste già
+    static void SQLiteNewtab()
+    {
+        using var command = new SQLiteCommand(
+            "CREATE TABLE IF NOT EXISTS TabellaFoto(PhotoId TEXT, PhotoName TEXT UNIQUE)", connection);
+        command.ExecuteNonQuery();
+    }
+
+    // Gestione dei messaggi ricevuti dal bot
+    static async Task Bot_On_Message(object sender, MessageEventArgs user)
+    {
+        var msg = user.Message;
+        if (msg == null) return;
+
+        // Se l'utente non è autorizzato, può solo usare /start
+        if (msg.Chat.Id != 802902442)
+        {
+            if (msg.Text == "/start")
+                await botClient.SendTextMessageAsync(msg.Chat.Id, "Bot started!");
+            return;
+        }
+
+        // Comando /start per utente autorizzato
+        if (msg.Text == "/start")
+        {
+            await botClient.SendTextMessageAsync(msg.Chat.Id, "Bot started!");
+            return;
+        }
+
+        // Comando per aggiungere una foto con didascalia /addphoto
+        if (msg.Photo != null &&
+            !string.IsNullOrEmpty(msg.Caption) &&
+            msg.Caption.StartsWith("/addphoto"))
+        {
+            var photoName = msg.Caption.Substring("/addphoto".Length).Trim();
+
+            if (string.IsNullOrEmpty(photoName))
+            {
+                await botClient.SendTextMessageAsync(msg.Chat.Id, "Formato non valido.");
+                return;
+            }
+
+            var photoId = msg.Photo.Last().FileId; // Prende l'ultima risoluzione disponibile
+            bool exists = InsertNewPhoto(photoId, photoName);
+
+            // Messaggio di conferma o errore se il nome esiste già
+            await botClient.SendTextMessageAsync(msg.Chat.Id,
+                exists ? $"Esiste già una foto con nome {photoName}" : $"Foto {photoName} salvata correttamente!");
+            return;
+        }
+
+        // Comando per mostrare tutte le foto presenti nel database
+        if (msg.Text != null && msg.Text.StartsWith("/showallphotos"))
+        {
+            var photos = SelectAllPhotosWithNames();
+
+            if (photos.Count == 0)
+            {
+                await botClient.SendTextMessageAsync(msg.Chat.Id, "Nessuna foto trovata.");
+                return;
+            }
+
+            // Creazione di un album Telegram con tutte le foto e didascalie
+            var media = photos
+                .Select((p, i) => (IAlbumInputMedia)new InputMediaPhoto(p.PhotoId)
+                { Caption = $"Foto {i + 1}: {p.PhotoName}" })
+                .ToList();
+
+            await botClient.SendMediaGroupAsync(msg.Chat.Id, media);
+            return;
+        }
+    }
+}
+
+public partial class Program
+{
+    // Inserisce una nuova foto nel database, ritorna true se esiste già
+    static bool InsertNewPhoto(string photoId, string photoName)
+    {
+        using var cmd = new SQLiteCommand(
+            "INSERT OR IGNORE INTO TabellaFoto(PhotoId, PhotoName) VALUES (@id,@name)", connection);
+        cmd.Parameters.AddWithValue("@id", photoId);
+        cmd.Parameters.AddWithValue("@name", photoName);
+        return cmd.ExecuteNonQuery() == 0;
+    }
+
+    // Elimina una foto dal database, ritorna true se eliminata
+    static bool DeletePhoto(string photoId, string photoName)
+    {
+        using var cmd = new SQLiteCommand(
+            "DELETE FROM TabellaFoto WHERE PhotoId=@id AND PhotoName=@name", connection);
+        cmd.Parameters.AddWithValue("@id", photoId);
+        cmd.Parameters.AddWithValue("@name", photoName);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    // Seleziona tutte le foto con ID e nome dal database
+    static List<(string PhotoId, string PhotoName)> SelectAllPhotosWithNames()
+    {
+        var list = new List<(string, string)>();
+        using var cmd = new SQLiteCommand("SELECT PhotoId, PhotoName FROM TabellaFoto", connection);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+            list.Add((reader["PhotoId"].ToString(), reader["PhotoName"].ToString()));
+        return list;
+    }
+}
